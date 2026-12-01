@@ -55,8 +55,16 @@ def test_scores_identical_to_cluster_buster(bg_range, mask, n_threads):
 def test_sequences():
     sequences = Sequences(str(DATA / "regions.fa"))
     assert len(sequences) == 43
-    assert sequences.names[-4:] == ["long", "odd_a", "odd_b", "odd_c"]
-    assert sequences.lengths[-4:] == [12_000, 2_300, 2_300, 2_700]
+    # Sorted by name (the FASTA file is not).
+    assert sequences.names[0] == "all_lowercase"
+    assert sequences.names == sorted(sequences.names)
+    lengths = dict(zip(sequences.names, sequences.lengths, strict=True))
+    assert [lengths[n] for n in ["long", "odd_a", "odd_b", "odd_c"]] == [
+        12_000,
+        2_300,
+        2_300,
+        2_700,
+    ]
 
 
 def test_score_errors(tmp_path):
@@ -136,7 +144,7 @@ def test_create_db_command(tmp_path):
             "2",
         ]
     )
-    regions = sorted(Sequences(str(DATA / "regions.fa")).names)
+    regions = Sequences(str(DATA / "regions.fa")).names
     expected = np.stack([_expected(m, 10_000, True, regions) for m in MOTIFS])
 
     table = pf.read_table(f"{prefix}.motifs_vs_regions.scores.feather")

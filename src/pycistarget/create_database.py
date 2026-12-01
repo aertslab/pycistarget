@@ -90,7 +90,7 @@ def score_regions(
     Returns
     -------
     The top cluster score of each sequence (columns) for each motif file (rows), as a float32 array,
-    and the region IDs (in FASTA order).
+    and the region IDs (sorted).
     """
     start_time = time.monotonic()
     sequences = Sequences(str(fasta), mask=mask)
@@ -221,10 +221,6 @@ def create_cistarget_motif_databases(
     scores, region_ids = score_regions(
         fasta, [motifs[m] for m in motif_ids], bg_padding, mask, n_threads
     )
-    region_order = sorted(range(len(region_ids)), key=region_ids.__getitem__)
-    if region_order != list(range(len(region_ids))):
-        scores = scores[:, region_order]
-        region_ids = [region_ids[i] for i in region_order]
 
     paths = []
     start_time = time.monotonic()

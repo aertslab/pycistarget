@@ -104,12 +104,17 @@ struct Sequences {
 #[pymethods]
 impl Sequences {
     /// Read a FASTA file. With `mask`, lowercase bases are not scored (like Cluster-Buster `-l`).
+    /// The sequences are sorted by name.
     #[new]
     #[pyo3(signature = (path, mask = false))]
     fn new(py: Python<'_>, path: PathBuf, mask: bool) -> PyResult<Self> {
         let bytes = std::fs::read(&path)
             .map_err(|e| PyOSError::new_err(format!("{}: {e}", path.display())))?;
-        let inner = py.detach(|| fasta::parse(&bytes, mask));
+        let inner = py.detach(|| {
+            let mut sequences = fasta::parse(&bytes, mask);
+            sequences.sort_by_name();
+            sequences
+        });
         Ok(Sequences {
             inner: Arc::new(inner),
         })

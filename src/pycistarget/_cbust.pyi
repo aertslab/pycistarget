@@ -6,7 +6,7 @@ import numpy as np
 import numpy.typing as npt
 
 class Sequences:
-    """Sequences of a FASTA file, encoded for scoring."""
+    """Sequences of a FASTA file (sorted by name), encoded for scoring."""
 
     def __init__(self, path: str | PathLike[str], mask: bool = False) -> None: ...
     @property

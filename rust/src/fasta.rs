@@ -23,6 +23,28 @@ impl Sequences {
     pub fn seq(&self, i: usize) -> &[u8] {
         &self.data[self.offsets[i]..self.offsets[i + 1]]
     }
+
+    pub fn sort_by_name(&mut self) {
+        let mut order: Vec<usize> = (0..self.len()).collect();
+        order.sort_by(|&a, &b| self.names[a].cmp(&self.names[b]));
+        if order.iter().enumerate().all(|(i, &j)| i == j) {
+            return;
+        }
+        let mut data = Vec::with_capacity(self.data.len());
+        let mut offsets = Vec::with_capacity(self.offsets.len());
+        offsets.push(0);
+        for &i in &order {
+            data.extend_from_slice(self.seq(i));
+            offsets.push(data.len());
+        }
+        let mut names = std::mem::take(&mut self.names);
+        self.names = order
+            .iter()
+            .map(|&i| std::mem::take(&mut names[i]))
+            .collect();
+        self.data = data;
+        self.offsets = offsets;
+    }
 }
 
 fn translation_table(mask: bool) -> [u8; 256] {
@@ -108,5 +130,16 @@ mod tests {
         assert_eq!(s.seq(2), [3]);
         let s = parse(b">a\nacgtn", false);
         assert_eq!(s.seq(0), [0, 1, 2, 3, N]);
+    }
+
+    #[test]
+    fn sorts_by_name() {
+        let mut s = parse(b">c\nT\n>a\nACG\n>b\n\n>a\nC", false);
+        s.sort_by_name();
+        assert_eq!(s.names, ["a", "a", "b", "c"]);
+        assert_eq!(s.seq(0), [0, 1, 2]);
+        assert_eq!(s.seq(1), [1]);
+        assert_eq!(s.seq(2), [] as [u8; 0]);
+        assert_eq!(s.seq(3), [3]);
     }
 }
