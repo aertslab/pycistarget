@@ -4,12 +4,13 @@ Create cisTarget motif databases from a FASTA file and Cluster-Buster motif file
 This is a faster replacement for ``create_cistarget_motif_databases.py`` from
 https://github.com/aertslab/create_cisTarget_databases. Motifs are scored with a reimplementation
 of Cluster-Buster (``cbust -f 4 -c 0.0 -r 10000 -b <bg_padding> -t 1 [-l]``) which gives the same
-scores, and the rankings are created with the same seeded tie-breaking, so the databases are the
-same as those of ``create_cistarget_motif_databases.py``.
+scores. Ties in the rankings are broken with a random permutation per motif, which only depends on
+the seed and the motif ID (see :func:`rank_motif_scores`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import random
@@ -116,42 +117,88 @@ def score_regions(
     return scores, region_ids
 
 
+def _get_rankings_dtype(n_regions: int) -> type[np.signedinteger]:
+    return np.int16 if n_regions <= 2**15 else np.int32
+
+
+def _check_rankings_seed(seed: int) -> None:
+    if not 0 <= seed < 2**64:
+        raise ValueError(f"The seed should be an integer from 0 to 2**64 - 1, not {seed}.")
+
+
+def motif_seed(motif_id: str, seed: int) -> int:
+    """
+    Seed of the random number generator for breaking the ties in the ranking of one motif.
+
+    The 64-bit BLAKE2b digest of the UTF-8 encoded motif ID, ``seed`` (8 bytes, little-endian)
+    and the UTF-8 encoded motif ID again, as a little-endian unsigned integer.
+    """
+    _check_rankings_seed(seed)
+    motif_id_bytes = motif_id.encode("utf-8")
+    digest = hashlib.blake2b(
+        motif_id_bytes + seed.to_bytes(8, "little") + motif_id_bytes, digest_size=8
+    ).digest()
+    return int.from_bytes(digest, "little")
+
+
+def motif_rng(motif_id: str, seed: int) -> np.random.Generator:
+    """Random number generator for breaking the ties in the ranking of one motif (see :func:`motif_seed`)."""
+    return np.random.default_rng(motif_seed(motif_id, seed))
+
+
+def rank_motif_scores(scores: np.ndarray, motif_id: str, seed: int) -> np.ndarray:
+    """
+    Rank regions by the scores of one motif (highest score: rank 0), with deterministic tie-breaking.
+
+    Tied regions are ranked in the order of a random permutation of the regions drawn from
+    :func:`motif_rng`, so the ranking only depends on the scores, ``motif_id`` and ``seed``: the
+    same motif gets the same ranking in every database (whatever its position) on every machine.
+    """
+    n_regions = len(scores)
+    permutation = motif_rng(motif_id, seed).permutation(n_regions)
+    ranking = np.empty(n_regions, dtype=_get_rankings_dtype(n_regions))
+    # Sort the scores in permutation order: with a stable sort, tied scores keep that order (numpy's
+    # default, unstable, sort breaks ties differently depending on the CPU, e.g. AVX2 or not).
+    ranking[permutation[(-scores)[permutation].argsort(kind="stable")]] = np.arange(
+        n_regions, dtype=ranking.dtype
+    )
+    return ranking
+
+
 def rankings_from_scores(
-    scores: np.ndarray, seed: int, n_threads: int = 0, transposed: bool = False
+    scores: np.ndarray,
+    motif_ids: Sequence[str],
+    seed: int,
+    n_threads: int = 0,
+    transposed: bool = False,
 ) -> np.ndarray:
     """
     Rank regions by score (highest score: rank 0) for each motif (row of ``scores``).
 
-    Ties are broken randomly, exactly like create_cisTarget_databases does: for each motif in turn,
-    a permutation of the regions is drawn from ``numpy.random.default_rng(seed)``.
+    Each motif is ranked with :func:`rank_motif_scores`, so the ranking of a motif only depends
+    on its scores, ``seed`` and its motif ID (``motif_ids`` has the motif ID of each row).
 
     With ``transposed``, the rankings are returned as a regions x motifs array.
     """
     n_motifs, n_regions = scores.shape
-    dtype = np.int16 if n_regions <= 2**15 else np.int32
-    rankings = np.empty((n_regions, n_motifs) if transposed else (n_motifs, n_regions), dtype=dtype)
-    order = np.arange(n_regions, dtype=dtype)
-    rng = np.random.default_rng(seed=seed)
+    if len(motif_ids) != n_motifs:
+        raise ValueError(f"Got {len(motif_ids)} motif IDs for {n_motifs} motifs.")
+    rankings = np.empty(
+        (n_regions, n_motifs) if transposed else (n_motifs, n_regions),
+        dtype=_get_rankings_dtype(n_regions),
+    )
 
-    def rank(i: int, permutation: np.ndarray) -> None:
-        ranking = np.empty(n_regions, dtype=dtype)
-        ranking[permutation[(-scores[i])[permutation].argsort()]] = order
+    def rank(i: int) -> None:
+        ranking = rank_motif_scores(scores[i], motif_ids[i], seed)
         if transposed:
             rankings[:, i] = ranking
         else:
             rankings[i] = ranking
 
-    # The permutations are drawn in motif order (as the random state is shared), the sorting
-    # (which releases the GIL) is done in parallel.
-    n_workers = n_threads or os.cpu_count() or 1
-    with ThreadPoolExecutor(max_workers=n_workers) as executor:
-        pending: deque = deque()
-        for i in range(n_motifs):
-            if len(pending) == 2 * n_workers:
-                pending.popleft().result()
-            pending.append(executor.submit(rank, i, rng.permutation(n_regions)))
-        for future in pending:
-            future.result()
+    # Each motif has its own random number generator, so motifs are ranked independently (the
+    # permutations and sorting release the GIL).
+    with ThreadPoolExecutor(max_workers=n_threads or os.cpu_count() or 1) as executor:
+        list(executor.map(rank, range(n_motifs)))
     return rankings
 
 
@@ -204,7 +251,8 @@ def create_cistarget_motif_databases(
     mask
         Score lowercase (masked) bases as N.
     seed
-        Random seed for breaking ties when ranking. By default a random seed is used (and logged).
+        Random seed for breaking ties when ranking (see :func:`rank_motif_scores`). By default a
+        random seed is used (and logged).
     n_threads
         Number of threads (0: all cores).
 
@@ -213,7 +261,8 @@ def create_cistarget_motif_databases(
     The paths of the written database files.
     """
     if seed is None:
-        seed = random.randint(0, 2**64)
+        seed = random.randint(0, 2**64 - 1)
+    _check_rankings_seed(seed)
     motifs = read_motif_list(motifs_dir, motifs_list)
     motif_ids = sorted(motifs)
     log.info(f"Scoring {len(motif_ids)} motifs (rankings seed: {seed}).")
@@ -234,7 +283,7 @@ def create_cistarget_motif_databases(
     log.info(f"Wrote the scores databases in {time.monotonic() - start_time:.0f} s.")
 
     start_time = time.monotonic()
-    rankings = rankings_from_scores(scores, seed, n_threads, transposed=True)
+    rankings = rankings_from_scores(scores, motif_ids, seed, n_threads, transposed=True)
     del scores
     path = database_filename(db_prefix, "regions", "motifs", "rankings")
     _write_feather(path, rankings, region_ids, "motifs", motif_ids)

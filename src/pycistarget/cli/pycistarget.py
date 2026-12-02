@@ -501,8 +501,10 @@ def add_parser_for_create_db(subparser: argparse._SubParsersAction):
         dest="seed",
         type=int,
         default=None,
-        help="Random seed for breaking ties when creating the rankings. With the same seed and "
-        "input, the same rankings are created. By default a random seed is used.",
+        help="Random seed (0 to 2**64 - 1) for breaking ties when creating the rankings. Ties are "
+        "broken with a random permutation per motif which only depends on the seed and the motif "
+        "ID, so with the same seed, a motif gets the same rankings in every database (whatever the "
+        "other motifs). By default a random seed is used.",
     )
     parser.add_argument(
         "--threads",
