@@ -16,7 +16,7 @@ import os
 import random
 import time
 from collections import Counter, deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from os import PathLike
 from pathlib import Path
@@ -63,6 +63,20 @@ def _chunks(n: int, size: int) -> Iterator[slice]:
         yield slice(start, min(start + size, n))
 
 
+def _read_sequences(fasta: str | PathLike, mask: bool) -> Sequences:
+    """Read the sequences of a FASTA file (sorted by name) and check that their names are unique."""
+    start_time = time.monotonic()
+    sequences = Sequences(str(fasta), mask=mask)
+    region_ids = sequences.names
+    if len(set(region_ids)) != len(region_ids):
+        duplicated = sorted(r for r, n in Counter(region_ids).items() if n > 1)
+        raise ValueError(f'Region IDs are not unique in "{fasta}": {", ".join(duplicated[:5])}')
+    log.info(
+        f"Read {len(region_ids)} sequences from {fasta} in {time.monotonic() - start_time:.1f} s."
+    )
+    return sequences
+
+
 def score_regions(
     fasta: str | PathLike,
     motif_files: list[Path],
@@ -93,15 +107,8 @@ def score_regions(
     The top cluster score of each sequence (columns) for each motif file (rows), as a float32 array,
     and the region IDs (sorted).
     """
-    start_time = time.monotonic()
-    sequences = Sequences(str(fasta), mask=mask)
+    sequences = _read_sequences(fasta, mask)
     region_ids = sequences.names
-    if len(set(region_ids)) != len(region_ids):
-        duplicated = sorted(r for r, n in Counter(region_ids).items() if n > 1)
-        raise ValueError(f'Region IDs are not unique in "{fasta}": {", ".join(duplicated[:5])}')
-    log.info(
-        f"Read {len(region_ids)} sequences from {fasta} in {time.monotonic() - start_time:.1f} s."
-    )
 
     scores = np.empty((len(motif_files), len(region_ids)), dtype=np.float32)
     start_time = time.monotonic()
